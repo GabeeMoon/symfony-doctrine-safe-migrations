@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Doctrine safe migrations — expand, backfill, contract</title>
+<style>
+:root{--bg:#011627;--bg-deep:#010E1A;--surface:#0B2B47;--surface-2:#12395C;--line:#1E4A6B;--text:#D6DEEB;--muted:#93B4D0;--accent:#7FDBCA;--accent-2:#82AAFF;--purple:#C792EA;--success:#ADDB67;--error:#FF5874;--warning:#ECC48D;--on-accent:#011627;--font:"Liberation Sans","Noto Sans",system-ui,sans-serif;--font-mono:"Noto Sans Mono","DejaVu Sans Mono",monospace}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);padding:36px 40px 40px}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
+h1{font-size:52px;line-height:1.08}
+h1 .hl{color:var(--accent)}
+.sub{color:var(--muted);font-size:26px;margin-top:10px}
+.pill{background:var(--surface-2);border:2px solid var(--line);color:var(--accent);font-weight:700;border-radius:999px;padding:12px 22px;font-size:24px;white-space:nowrap}
+.pill b{font-family:var(--font-mono)}
+.stages{display:grid;grid-template-columns:1fr 1fr 1fr;gap:18px;margin:30px 0 24px}
+.stage{background:var(--surface);border:2px solid var(--line);border-radius:20px;padding:22px 24px;opacity:.55}
+.stage.on{opacity:1;border-color:var(--accent)}
+.stage.done{opacity:1;border-color:var(--success)}
+.stage .n{font-family:var(--font-mono);font-size:22px;color:var(--muted)}
+.stage h2{font-size:34px;margin:6px 0 8px}
+.stage p{font-size:22px;color:var(--muted);line-height:1.35}
+.stage .mono{font-family:var(--font-mono);font-size:21px;color:var(--accent-2)}
+.counts{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+.count{background:var(--surface);border:2px solid var(--line);border-radius:20px;padding:20px;text-align:center}
+.count .num{font-size:72px;font-weight:700;line-height:1}
+.count .lbl{font-size:22px;color:var(--muted);margin-top:8px}
+.count.ok .num{color:var(--success)} .count.warn .num{color:var(--warning)} .count.bad .num{color:var(--error)}
+.bar{height:26px;background:var(--surface-2);border:2px solid var(--line);border-radius:999px;margin:22px 0 6px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .5s}
+.barlbl{font-size:22px;color:var(--muted)}
+.actions{display:flex;flex-wrap:wrap;gap:14px;margin:26px 0 18px}
+button{font-family:var(--font);font-size:25px;font-weight:700;border-radius:14px;padding:16px 24px;cursor:pointer;border:2px solid var(--line);background:var(--surface);color:var(--text)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+button.danger{border-color:var(--warning);color:var(--warning)}
+button:disabled{opacity:.35;cursor:not-allowed}
+#log{background:var(--bg-deep);border:2px solid var(--line);border-radius:16px;padding:18px 22px;font-family:var(--font-mono);font-size:23px;line-height:1.45;min-height:76px;color:var(--accent)}
+table{width:100%;border-collapse:collapse;margin-top:24px;font-size:23px}
+th{text-align:left;color:var(--muted);font-size:21px;padding:10px 14px;border-bottom:2px solid var(--line)}
+td{padding:11px 14px;border-bottom:1px solid var(--line);font-family:var(--font-mono)}
+td.pend{color:var(--warning)} td.ok{color:var(--success)} td.gone{color:var(--error)}
+</style>
+</head>
+<body>
+<div class="top">
+  <div>
+    <h1>Split <span class="hl">full_name</span><br>without downtime</h1>
+    <p class="sub">Doctrine migrations · expand → backfill → contract</p>
+  </div>
+  <div class="pill">stage: <b id="stage">…</b></div>
+</div>
+
+<div class="stages">
+  <div class="stage" id="st-expand"><div class="n">MIGRATION 02</div><h2>1 · Expand</h2>
+    <p>Add nullable <span class="mono">first_name</span> + <span class="mono">last_name</span>. Old code keeps working.</p></div>
+  <div class="stage" id="st-backfill"><div class="n">BATCHES + DUAL-WRITE</div><h2>2 · Backfill</h2>
+    <p>Move data in small idempotent batches. New writes fill both shapes.</p></div>
+  <div class="stage" id="st-contract"><div class="n">MIGRATION 03</div><h2>3 · Contract</h2>
+    <p>Drop <span class="mono">full_name</span> — guarded: refuses while rows are pending.</p></div>
+</div>
+
+<div class="counts">
+  <div class="count"><div class="num" id="c-total">–</div><div class="lbl">customers</div></div>
+  <div class="count ok"><div class="num" id="c-migrated">–</div><div class="lbl">migrated</div></div>
+  <div class="count warn"><div class="num" id="c-pending">–</div><div class="lbl">pending</div></div>
+  <div class="count" id="c-mismatch-box"><div class="num" id="c-mismatch">–</div><div class="lbl">mismatches</div></div>
+</div>
+<div class="bar"><i id="barfill"></i></div>
+<div class="barlbl" id="barlbl">loading…</div>
+
+<div class="actions">
+  <button class="primary" id="btn-backfill">Run backfill batch (5)</button>
+  <button id="btn-verify">Verify consistency</button>
+  <button id="btn-add">Add customer (dual-write)</button>
+  <button class="danger" id="btn-contract">Apply contract migration</button>
+  <button id="btn-rollback">Rollback contract</button>
+  <button id="btn-reset">Reset demo</button>
+</div>
+<div id="log">loading status…</div>
+
+<table>
+  <thead><tr><th>full_name (legacy)</th><th>first_name</th><th>last_name</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+
+<script>
+const $=id=>document.getElementById(id);
+let status=null, added=0;
+function log(msg){ $('log').textContent=msg; }
+function render(s){
+  status=s;
+  $('stage').textContent=s.stage;
+  $('c-total').textContent=s.counts.total;
+  $('c-migrated').textContent=s.counts.migrated;
+  $('c-pending').textContent=s.counts.pending;
+  $('c-mismatch').textContent=s.counts.mismatches;
+  $('c-mismatch-box').className='count '+(s.counts.mismatches>0?'bad':'ok');
+  const pct=s.counts.total?Math.round(100*s.counts.migrated/s.counts.total):0;
+  $('barfill').style.width=pct+'%';
+  $('barlbl').textContent=pct+'% migrated · columns: '+s.columns.join(', ');
+  const expandDone=s.stage==='expand'||s.stage==='contracted';
+  $('st-expand').className='stage '+(expandDone?'done':'on');
+  $('st-backfill').className='stage '+(s.stage==='expand'?'on':(s.stage==='contracted'?'done':''));
+  $('st-contract').className='stage '+(s.stage==='contracted'?'done':(s.readyToContract?'on':''));
+  $('btn-backfill').disabled=!(s.stage==='expand'&&s.counts.pending>0);
+  $('btn-contract').disabled=!s.readyToContract;
+  $('btn-rollback').disabled=s.stage!=='contracted';
+  $('rows').innerHTML=s.customers.slice(0,8).map(c=>{
+    const full=c.full_name===undefined?'<td class="gone">— dropped —</td>':'<td>'+c.full_name+'</td>';
+    const first=c.first_name?'<td class="ok">'+c.first_name+'</td>':'<td class="pend">NULL · pending</td>';
+    const last=c.last_name?'<td class="ok">'+c.last_name+'</td>':'<td class="pend">NULL</td>';
+    return '<tr>'+full+first+last+'</tr>';
+  }).join('');
+}
+async function call(path,opts,after){
+  const r=await fetch(path,opts); const d=await r.json();
+  if(d.status) render(d.status);
+  if(after) after(r,d);
+  return d;
+}
+async function load(){ const d=await (await fetch('/api/status')).json(); render(d);
+  log('stage='+d.stage+' · '+d.counts.pending+' of '+d.counts.total+' rows still pending'); }
+$('btn-backfill').onclick=()=>call('/api/backfill',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({batchSize:5})},
+  (r,d)=>log('backfill batch: processed '+d.processed+' · remaining '+d.remaining));
+$('btn-verify').onclick=async()=>{ const d=await (await fetch('/api/verify')).json();
+  log('verify: checked '+d.checked+' migrated rows · mismatches '+d.mismatches); };
+$('btn-add').onclick=()=>{ added++; call('/api/customers',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({fullName:'Marina Lopes Prado',email:'marina.prado'+added+'@example.com'})},
+  (r,d)=>log(r.status===201?('dual-write 201: wrote '+d.written.join(' + ')):('error '+r.status+': '+d.error))); };
+$('btn-contract').onclick=()=>call('/api/contract',{method:'POST'},
+  (r,d)=>log(r.ok?'contract applied: full_name dropped, split columns are the source of truth':('contract refused '+r.status+': '+d.error)));
+$('btn-rollback').onclick=()=>call('/api/rollback',{method:'POST'},
+  (r,d)=>log(r.ok?'rollback done: full_name rebuilt from first_name + last_name':('rollback refused '+r.status+': '+d.error)));
+$('btn-reset').onclick=()=>call('/api/reset',{method:'POST'},
+  (r,d)=>log('demo reset: '+d.seeded+' legacy customers seeded, all pending'));
+load();
+</script>
+</body>
+</html>
