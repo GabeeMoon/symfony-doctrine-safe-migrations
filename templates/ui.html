@@ -106,7 +106,7 @@ function render(s){
   $('btn-backfill').disabled=!(s.stage==='expand'&&s.counts.pending>0);
   $('btn-contract').disabled=!s.readyToContract;
   $('btn-rollback').disabled=s.stage!=='contracted';
-  $('rows').innerHTML=s.customers.slice(0,8).map(c=>{
+  $('rows').innerHTML=s.customers.slice(0,5).map(c=>{
     const full=c.full_name===undefined?'<td class="gone">— dropped —</td>':'<td>'+c.full_name+'</td>';
     const first=c.first_name?'<td class="ok">'+c.first_name+'</td>':'<td class="pend">NULL · pending</td>';
     const last=c.last_name?'<td class="ok">'+c.last_name+'</td>':'<td class="pend">NULL</td>';
